@@ -1,0 +1,16 @@
+{
+  "id": 100001,
+  "text": "You do not rise to the level of your goals. You fall to the level of your systems.",
+  "note": "Key insight about systems vs goals",
+  "location": 1234,
+  "location_type": "page",
+  "color": "yellow",
+  "highlighted_at": "2024-01-10T08:00:00Z",
+  "url": null,
+  "updated": "2024-01-10T08:00:00Z",
+  "book_id": 12345,
+  "tags": [
+    {"name": "productivity"},
+    {"name": "habits"}
+  ]
+}

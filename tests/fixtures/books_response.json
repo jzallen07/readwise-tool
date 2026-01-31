@@ -1,0 +1,31 @@
+{
+  "count": 2,
+  "next": null,
+  "previous": null,
+  "results": [
+    {
+      "id": 12345,
+      "title": "Atomic Habits",
+      "author": "James Clear",
+      "category": "books",
+      "source": "kindle",
+      "source_url": null,
+      "cover_image_url": "https://example.com/cover.jpg",
+      "num_highlights": 45,
+      "last_highlight_at": "2024-01-15T10:30:00Z",
+      "updated": "2024-01-15T10:30:00Z"
+    },
+    {
+      "id": 12346,
+      "title": "The Art of Readable Code",
+      "author": "Dustin Boswell",
+      "category": "books",
+      "source": "kindle",
+      "source_url": null,
+      "cover_image_url": null,
+      "num_highlights": 23,
+      "last_highlight_at": "2024-01-12T14:00:00Z",
+      "updated": "2024-01-12T14:00:00Z"
+    }
+  ]
+}

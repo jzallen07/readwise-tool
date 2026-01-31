@@ -1,0 +1,78 @@
+{
+  "count": 2,
+  "nextPageCursor": null,
+  "results": [
+    {
+      "id": 12345,
+      "title": "Atomic Habits",
+      "author": "James Clear",
+      "category": "books",
+      "source": "kindle",
+      "source_url": null,
+      "cover_image_url": "https://example.com/cover.jpg",
+      "num_highlights": 2,
+      "last_highlight_at": "2024-01-15T10:30:00Z",
+      "updated": "2024-01-15T10:30:00Z",
+      "highlights": [
+        {
+          "id": 100001,
+          "text": "You do not rise to the level of your goals. You fall to the level of your systems.",
+          "note": "Key insight about systems vs goals",
+          "location": 1234,
+          "location_type": "page",
+          "color": "yellow",
+          "highlighted_at": "2024-01-10T08:00:00Z",
+          "url": null,
+          "updated": "2024-01-10T08:00:00Z",
+          "tags": [
+            {"name": "productivity"},
+            {"name": "habits"}
+          ]
+        },
+        {
+          "id": 100002,
+          "text": "Every action you take is a vote for the type of person you wish to become.",
+          "note": null,
+          "location": 2345,
+          "location_type": "page",
+          "color": "yellow",
+          "highlighted_at": "2024-01-15T10:30:00Z",
+          "url": null,
+          "updated": "2024-01-15T10:30:00Z",
+          "tags": [
+            {"name": "identity"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": 12346,
+      "title": "The Art of Readable Code",
+      "author": "Dustin Boswell",
+      "category": "books",
+      "source": "kindle",
+      "source_url": null,
+      "cover_image_url": null,
+      "num_highlights": 1,
+      "last_highlight_at": "2024-01-12T14:00:00Z",
+      "updated": "2024-01-12T14:00:00Z",
+      "highlights": [
+        {
+          "id": 100003,
+          "text": "Code should be written to minimize the time it would take for someone else to understand it.",
+          "note": "The fundamental theorem of readability",
+          "location": 42,
+          "location_type": "page",
+          "color": "blue",
+          "highlighted_at": "2024-01-12T14:00:00Z",
+          "url": null,
+          "updated": "2024-01-12T14:00:00Z",
+          "tags": [
+            {"name": "programming"},
+            {"name": "readability"}
+          ]
+        }
+      ]
+    }
+  ]
+}
