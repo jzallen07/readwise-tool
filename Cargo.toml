@@ -1,0 +1,57 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/readwise-core",
+    "crates/readwise-cli",
+    "crates/readwise-python",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Readwise Tool Contributors"]
+
+[workspace.dependencies]
+# CLI
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.17"
+comfy-table = "7"
+colored = "2"
+
+# Storage
+arrow = "53"
+parquet = { version = "53", features = ["zstd"] }
+tantivy = "0.22"
+
+# Embeddings
+tokenizers = "0.20"
+candle-core = "0.8"
+candle-nn = "0.8"
+candle-transformers = "0.8"
+
+# Networking
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+# Utilities
+thiserror = "2"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+directories = "5"
+rayon = "1.10"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+# Python bindings
+pyo3 = { version = "0.22", features = ["extension-module"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

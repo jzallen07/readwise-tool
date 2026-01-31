@@ -1,7 +1,7 @@
 [project]
 name = "readwise-tool"
-version = "0.1.0"
-description = "CLI tool for syncing Readwise highlights locally"
+version = "0.2.0"
+description = "CLI tool for syncing Readwise highlights locally with semantic search"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -10,6 +10,9 @@ dependencies = [
     "pydantic>=2.0",
     "rich>=13.0",
     "jinja2>=3.1",
+    "sentence-transformers>=2.2.0",
+    "tqdm>=4.65.0",
+    "numpy>=1.24.0",
 ]
 
 [project.optional-dependencies]
@@ -17,10 +20,12 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio",
     "respx",
+    "maturin>=1.4.0",
 ]
 
 [project.scripts]
 readwise = "readwise_tool.cli:app"
+readwise-py = "readwise_tool.cli:app"
 
 [build-system]
 requires = ["hatchling"]

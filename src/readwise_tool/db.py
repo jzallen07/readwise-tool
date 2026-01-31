@@ -21,7 +21,10 @@ CREATE TABLE IF NOT EXISTS sync_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     last_sync_at TEXT,
     last_cursor TEXT,
-    sync_in_progress INTEGER DEFAULT 0
+    sync_in_progress INTEGER DEFAULT 0,
+    schema_version INTEGER DEFAULT 2,
+    fts_built INTEGER DEFAULT 0,
+    embeddings_model TEXT
 );
 
 -- Books/sources
@@ -80,9 +83,52 @@ CREATE TABLE IF NOT EXISTS pending_changes (
     FOREIGN KEY (highlight_id) REFERENCES highlights(id)
 );
 
+-- Embeddings metadata (vectors stored in separate mmap file)
+CREATE TABLE IF NOT EXISTS highlight_embeddings (
+    highlight_id INTEGER PRIMARY KEY,
+    model_name TEXT NOT NULL DEFAULT 'nomic-ai/nomic-embed-text-v1.5',
+    model_version TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (highlight_id) REFERENCES highlights(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(book_id);
 CREATE INDEX IF NOT EXISTS idx_highlights_updated ON highlights(updated_at);
 CREATE INDEX IF NOT EXISTS idx_pending_unpushed ON pending_changes(pushed_at) WHERE pushed_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_embeddings_model ON highlight_embeddings(model_name);
+"""
+
+# FTS5 schema (separate because virtual tables need special handling)
+FTS_SCHEMA = """
+-- FTS5 virtual table for full-text search
+CREATE VIRTUAL TABLE IF NOT EXISTS highlights_fts USING fts5(
+    text,
+    note,
+    content='highlights',
+    content_rowid='id',
+    tokenize='porter unicode61'
+);
+
+-- Triggers to keep FTS in sync with highlights table
+CREATE TRIGGER IF NOT EXISTS highlights_fts_insert
+AFTER INSERT ON highlights BEGIN
+    INSERT INTO highlights_fts(rowid, text, note)
+    VALUES (new.id, new.text, new.note);
+END;
+
+CREATE TRIGGER IF NOT EXISTS highlights_fts_delete
+AFTER DELETE ON highlights BEGIN
+    INSERT INTO highlights_fts(highlights_fts, rowid, text, note)
+    VALUES ('delete', old.id, old.text, old.note);
+END;
+
+CREATE TRIGGER IF NOT EXISTS highlights_fts_update
+AFTER UPDATE OF text, note ON highlights BEGIN
+    INSERT INTO highlights_fts(highlights_fts, rowid, text, note)
+    VALUES ('delete', old.id, old.text, old.note);
+    INSERT INTO highlights_fts(rowid, text, note)
+    VALUES (new.id, new.text, new.note);
+END;
 """
 
 
@@ -126,6 +172,30 @@ class Database:
         self.conn.execute(
             "INSERT OR IGNORE INTO sync_state (id, sync_in_progress) VALUES (1, 0)"
         )
+        self.conn.commit()
+        # Initialize FTS5 if not already done
+        self._init_fts()
+
+    def _init_fts(self) -> None:
+        """Initialize FTS5 virtual table and triggers."""
+        # Check if FTS table exists
+        result = self.conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='highlights_fts'"
+        ).fetchone()
+        if result is None:
+            self.conn.executescript(FTS_SCHEMA)
+            self.conn.commit()
+
+    def _check_fts_built(self) -> bool:
+        """Check if FTS index has been populated."""
+        row = self.conn.execute(
+            "SELECT fts_built FROM sync_state WHERE id = 1"
+        ).fetchone()
+        return bool(row and row["fts_built"])
+
+    def _mark_fts_built(self) -> None:
+        """Mark FTS index as built."""
+        self.conn.execute("UPDATE sync_state SET fts_built = 1 WHERE id = 1")
         self.conn.commit()
 
     def close(self) -> None:
@@ -612,7 +682,257 @@ class Database:
             DELETE FROM pending_changes;
             DELETE FROM highlights;
             DELETE FROM books;
-            UPDATE sync_state SET last_sync_at = NULL, last_cursor = NULL, sync_in_progress = 0;
+            DELETE FROM highlight_embeddings;
+            UPDATE sync_state SET last_sync_at = NULL, last_cursor = NULL, sync_in_progress = 0, fts_built = 0;
         """
         )
         self.conn.commit()
+
+    # =========================================================================
+    # FTS5 Search Methods
+    # =========================================================================
+
+    def search_fts(
+        self,
+        query: str,
+        category: str | None = None,
+        book_id: int | None = None,
+        since: datetime | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[HighlightWithBook], int]:
+        """
+        Full-text search using FTS5 with BM25 ranking.
+
+        Args:
+            query: FTS5 query string (supports phrases, boolean, prefix)
+            category: Filter by book category
+            book_id: Filter by book ID
+            since: Filter by highlighted_at date
+            limit: Maximum results
+            offset: Pagination offset
+
+        Returns:
+            (highlights, total_count)
+        """
+        # Ensure FTS index is populated
+        if not self._check_fts_built():
+            self.rebuild_fts_index()
+
+        # Build query with filters
+        base_query = """
+            SELECT h.*, b.title as book_title, b.author as book_author,
+                   b.category as book_category, b.source as book_source,
+                   bm25(highlights_fts) as rank
+            FROM highlights h
+            JOIN highlights_fts fts ON h.id = fts.rowid
+            JOIN books b ON h.book_id = b.id
+            WHERE highlights_fts MATCH ?
+              AND h.deleted = 0
+              AND b.deleted = 0
+        """
+
+        count_query = """
+            SELECT COUNT(*)
+            FROM highlights h
+            JOIN highlights_fts fts ON h.id = fts.rowid
+            JOIN books b ON h.book_id = b.id
+            WHERE highlights_fts MATCH ?
+              AND h.deleted = 0
+              AND b.deleted = 0
+        """
+
+        params: list = [query]
+
+        if book_id:
+            base_query += " AND h.book_id = ?"
+            count_query += " AND h.book_id = ?"
+            params.append(book_id)
+
+        if category:
+            base_query += " AND b.category = ?"
+            count_query += " AND b.category = ?"
+            params.append(category)
+
+        if since:
+            base_query += " AND h.highlighted_at >= ?"
+            count_query += " AND h.highlighted_at >= ?"
+            params.append(since.isoformat())
+
+        # Get total count
+        total = self.conn.execute(count_query, params).fetchone()[0]
+
+        # Get ranked results
+        base_query += " ORDER BY rank LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+        rows = self.conn.execute(base_query, params).fetchall()
+
+        return self._rows_to_highlights_with_book(rows), total
+
+    def rebuild_fts_index(self, show_progress: bool = False) -> int:
+        """
+        Rebuild FTS5 index from highlights table.
+
+        Args:
+            show_progress: Show progress bar
+
+        Returns:
+            Number of highlights indexed
+        """
+        # Clear existing FTS data
+        self.conn.execute("DELETE FROM highlights_fts")
+
+        # Get all non-deleted highlights
+        rows = self.conn.execute(
+            "SELECT id, text, note FROM highlights WHERE deleted = 0"
+        ).fetchall()
+
+        if show_progress:
+            from tqdm import tqdm
+            iterator = tqdm(rows, desc="Building FTS index", unit="highlight")
+        else:
+            iterator = rows
+
+        for row in iterator:
+            self.conn.execute(
+                "INSERT INTO highlights_fts(rowid, text, note) VALUES (?, ?, ?)",
+                (row["id"], row["text"], row["note"]),
+            )
+
+        self.conn.commit()
+        self._mark_fts_built()
+        return len(rows)
+
+    def _rows_to_highlights_with_book(
+        self, rows: list[sqlite3.Row]
+    ) -> list[HighlightWithBook]:
+        """Convert database rows to HighlightWithBook objects."""
+        highlights = []
+        for row in rows:
+            tags = self.conn.execute(
+                "SELECT name FROM tags WHERE highlight_id = ?", (row["id"],)
+            ).fetchall()
+
+            has_pending = self.conn.execute(
+                "SELECT 1 FROM pending_changes WHERE highlight_id = ? AND pushed_at IS NULL",
+                (row["id"],),
+            ).fetchone()
+
+            highlights.append(
+                HighlightWithBook(
+                    id=row["id"],
+                    text=row["text"],
+                    note=row["note"],
+                    location=row["location"],
+                    location_type=row["location_type"],
+                    color=row["color"],
+                    highlighted_at=_parse_datetime(row["highlighted_at"]),
+                    url=row["url"],
+                    updated_at=_parse_datetime(row["updated_at"]),
+                    tags=[t["name"] for t in tags],
+                    pending_changes=has_pending is not None,
+                    book={
+                        "id": row["book_id"],
+                        "title": row["book_title"],
+                        "author": row["book_author"],
+                        "category": row["book_category"],
+                        "source": row["book_source"],
+                    },
+                )
+            )
+
+        return highlights
+
+    # =========================================================================
+    # Embedding Methods
+    # =========================================================================
+
+    def get_highlights_needing_embedding(
+        self, model_name: str = "nomic-ai/nomic-embed-text-v1.5"
+    ) -> list[tuple[int, str]]:
+        """
+        Get highlights that don't have embeddings yet.
+
+        Returns:
+            List of (highlight_id, text) tuples
+        """
+        rows = self.conn.execute(
+            """
+            SELECT h.id, h.text || ' ' || COALESCE(h.note, '') as full_text
+            FROM highlights h
+            LEFT JOIN highlight_embeddings e ON h.id = e.highlight_id
+            WHERE h.deleted = 0
+              AND (e.highlight_id IS NULL OR e.model_name != ?)
+            """,
+            (model_name,),
+        ).fetchall()
+
+        return [(row["id"], row["full_text"]) for row in rows]
+
+    def record_embedding(
+        self, highlight_id: int, model_name: str, model_version: str | None = None
+    ) -> None:
+        """Record that an embedding was generated for a highlight."""
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO highlight_embeddings
+            (highlight_id, model_name, model_version, created_at)
+            VALUES (?, ?, ?, datetime('now'))
+            """,
+            (highlight_id, model_name, model_version),
+        )
+        self.conn.commit()
+
+    def record_embeddings_batch(
+        self, highlight_ids: list[int], model_name: str, model_version: str | None = None
+    ) -> None:
+        """Record embeddings for multiple highlights."""
+        self.conn.executemany(
+            """
+            INSERT OR REPLACE INTO highlight_embeddings
+            (highlight_id, model_name, model_version, created_at)
+            VALUES (?, ?, ?, datetime('now'))
+            """,
+            [(hid, model_name, model_version) for hid in highlight_ids],
+        )
+        self.conn.commit()
+
+    def get_highlight_ids_with_embeddings(self) -> list[int]:
+        """Get IDs of all highlights that have embeddings."""
+        rows = self.conn.execute(
+            """
+            SELECT e.highlight_id
+            FROM highlight_embeddings e
+            JOIN highlights h ON e.highlight_id = h.id
+            WHERE h.deleted = 0
+            ORDER BY e.highlight_id
+            """
+        ).fetchall()
+        return [row["highlight_id"] for row in rows]
+
+    def get_highlights_by_ids(self, ids: list[int]) -> list[HighlightWithBook]:
+        """Get highlights by their IDs, preserving order."""
+        if not ids:
+            return []
+
+        placeholders = ",".join("?" * len(ids))
+        rows = self.conn.execute(
+            f"""
+            SELECT h.*, b.title as book_title, b.author as book_author,
+                   b.category as book_category, b.source as book_source
+            FROM highlights h
+            JOIN books b ON h.book_id = b.id
+            WHERE h.id IN ({placeholders}) AND h.deleted = 0
+            """,
+            ids,
+        ).fetchall()
+
+        # Create a dict for quick lookup
+        highlights_dict = {}
+        for row in rows:
+            highlights_dict[row["id"]] = row
+
+        # Preserve original order
+        ordered_rows = [highlights_dict[id] for id in ids if id in highlights_dict]
+        return self._rows_to_highlights_with_book(ordered_rows)

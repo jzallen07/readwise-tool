@@ -48,3 +48,16 @@ Thumbs.db
 # Local config (may contain tokens)
 .env
 *.local
+
+# Rust
+target/
+Cargo.lock
+*.rs.bk
+
+# Vector store (generated, can be large)
+embeddings.bin
+embeddings_ids.bin
+embeddings_meta.json
+
+# Model cache
+.cache/

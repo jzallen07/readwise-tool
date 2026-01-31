@@ -1,0 +1,15 @@
+[package]
+name = "readwise-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Python bindings for readwise-core"
+
+[lib]
+name = "readwise_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+readwise-core = { path = "../readwise-core" }
+pyo3 = { workspace = true }
+numpy = "0.22"

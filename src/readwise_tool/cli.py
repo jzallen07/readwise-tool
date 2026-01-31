@@ -333,7 +333,9 @@ def list_highlights(
     book_id: Annotated[int | None, typer.Option("--book-id", help="Filter by book ID (integer)")] = None,
     category: Annotated[str | None, typer.Option("--category", "-c", help="Filter by category: books, articles, tweets, podcasts")] = None,
     since: Annotated[str | None, typer.Option("--since", help="Highlights after date. Relative: 7d, 2w, 1m. Or ISO8601: 2024-01-01")] = None,
-    search: Annotated[str | None, typer.Option("--search", "-s", help="Full-text search in highlight text and notes")] = None,
+    search: Annotated[str | None, typer.Option("--search", "-q", help="Search query (FTS5 by default, semantic with --semantic)")] = None,
+    semantic: Annotated[bool, typer.Option("--semantic", "-s", help="Use semantic similarity search instead of keyword matching")] = False,
+    top_k: Annotated[int, typer.Option("--top-k", "-k", help="Number of results for semantic search")] = 20,
     limit: Annotated[int, typer.Option("--limit", "-l", help="Maximum number of results to return")] = 50,
     offset: Annotated[int, typer.Option("--offset", "-o", help="Number of results to skip (for pagination)")] = 0,
     format: Annotated[OutputFormat, typer.Option("--format", "-f", help="Output format")] = OutputFormat.json,
@@ -342,13 +344,22 @@ def list_highlights(
 
     Queries the local SQLite database (no API calls). Run 'readwise sync' first.
 
+    Search modes:
+      --search "query"             FTS5 full-text search with BM25 ranking
+      --search "query" --semantic  Semantic similarity using embeddings
+
+    FTS5 supports:
+      "exact phrase"              Phrase matching
+      word1 AND word2             Boolean AND
+      word1 OR word2              Boolean OR
+      word*                       Prefix matching
+
     Examples:
       readwise list                              # List recent highlights (limit 50)
-      readwise list --limit 100                  # Get more results
-      readwise list --search "machine learning"  # Search text and notes
+      readwise list --search "machine learning"  # FTS5 search
+      readwise list -q "productivity" -s         # Semantic search
+      readwise list --search '"deep work"'       # Exact phrase
       readwise list --category books --since 7d  # Books from last week
-      readwise list --book-id 12345              # Highlights from specific book
-      readwise list --offset 50 --limit 50       # Pagination (skip first 50)
 
     Output: {"highlights": [...], "total": N, "limit": N, "offset": N}
     """
@@ -356,14 +367,53 @@ def list_highlights(
 
     since_dt = parse_since(since) if since else None
 
-    highlights, total = db.get_highlights(
-        book_id=book_id,
-        category=category,
-        since=since_dt,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
+    if search:
+        if semantic:
+            # Semantic search using embeddings
+            highlights = _search_semantic(
+                db=db,
+                query=search,
+                top_k=top_k,
+                category=category,
+                book_id=book_id,
+                since=since_dt,
+            )
+            total = len(highlights)
+        else:
+            # FTS5 search with BM25 ranking
+            try:
+                highlights, total = db.search_fts(
+                    query=search,
+                    category=category,
+                    book_id=book_id,
+                    since=since_dt,
+                    limit=limit,
+                    offset=offset,
+                )
+            except Exception as e:
+                # Fall back to LIKE search if FTS5 fails (e.g., syntax error)
+                if "fts5" in str(e).lower() or "syntax" in str(e).lower():
+                    error_console.print(
+                        f"[yellow]FTS5 query failed, falling back to simple search: {e}[/yellow]"
+                    )
+                    highlights, total = db.get_highlights(
+                        book_id=book_id,
+                        category=category,
+                        since=since_dt,
+                        search=search,
+                        limit=limit,
+                        offset=offset,
+                    )
+                else:
+                    raise
+    else:
+        highlights, total = db.get_highlights(
+            book_id=book_id,
+            category=category,
+            since=since_dt,
+            limit=limit,
+            offset=offset,
+        )
 
     db.close()
 
@@ -386,10 +436,12 @@ def list_highlights(
                 "total": total,
                 "limit": limit,
                 "offset": offset,
+                "search_mode": "semantic" if (search and semantic) else ("fts5" if search else None),
             }
         )
     elif format == OutputFormat.table:
-        table = Table(title=f"Highlights ({total} total)")
+        mode = " (semantic)" if (search and semantic) else (" (FTS5)" if search else "")
+        table = Table(title=f"Highlights ({total} total){mode}")
         table.add_column("ID", style="cyan")
         table.add_column("Text", max_width=50)
         table.add_column("Book", style="green")
@@ -408,6 +460,57 @@ def list_highlights(
             if h.note:
                 console.print(f"Note: {h.note}\n")
             console.print("---\n")
+
+
+def _search_semantic(
+    db: "Database",
+    query: str,
+    top_k: int = 20,
+    category: str | None = None,
+    book_id: int | None = None,
+    since: datetime | None = None,
+) -> list:
+    """Perform semantic similarity search."""
+    from .embeddings import EmbeddingService
+    from .vector_store import VectorStore
+
+    data_dir = get_db_path().parent
+    vector_store = VectorStore(data_dir)
+
+    if not vector_store.exists():
+        error_console.print(
+            "[yellow]No embeddings found. Run 'readwise reindex --embeddings' first.[/yellow]"
+        )
+        return []
+
+    # Embed the query
+    embedder = EmbeddingService()
+    query_vec = embedder.embed_query(query)
+
+    # Search vectors (over-fetch for filtering)
+    results = vector_store.search(query_vec, top_k=top_k * 2)
+
+    if not results:
+        return []
+
+    # Fetch highlights and apply filters
+    candidate_ids = [hid for hid, _score in results]
+    highlights = db.get_highlights_by_ids(candidate_ids)
+
+    # Apply filters
+    filtered = []
+    for h in highlights:
+        if category and h.book.get("category") != category:
+            continue
+        if book_id and h.book.get("id") != book_id:
+            continue
+        if since and h.highlighted_at and h.highlighted_at < since:
+            continue
+        filtered.append(h)
+        if len(filtered) >= top_k:
+            break
+
+    return filtered
 
 
 @app.command()
@@ -901,6 +1004,106 @@ def info(
         if "stats" in info_data:
             console.print(f"  Highlights: {info_data['stats']['total_highlights']}")
             console.print(f"  Books: {info_data['stats']['total_books']}")
+
+
+@app.command()
+def reindex(
+    fts: Annotated[bool, typer.Option("--fts", help="Rebuild FTS5 full-text search index")] = False,
+    embeddings: Annotated[bool, typer.Option("--embeddings", help="Regenerate all embeddings for semantic search")] = False,
+    force: Annotated[bool, typer.Option("--force", help="Force regeneration even if up-to-date")] = False,
+    format: Annotated[OutputFormat, typer.Option("--format", "-f", help="Output format")] = OutputFormat.json,
+) -> None:
+    """Rebuild search indexes (FTS5 and/or embeddings).
+
+    Use this after initial sync to enable search, or to repair corrupted indexes.
+
+    Examples:
+      readwise reindex --fts                 # Rebuild FTS5 index only
+      readwise reindex --embeddings          # Generate embeddings (slow, first time)
+      readwise reindex --fts --embeddings    # Rebuild both
+      readwise reindex --embeddings --force  # Regenerate all embeddings
+
+    Output: {"fts_indexed": N, "embeddings_generated": N, ...}
+    """
+    if not fts and not embeddings:
+        error_console.print("[yellow]Specify --fts and/or --embeddings[/yellow]")
+        raise typer.Exit(1)
+
+    db = get_db()
+    result: dict[str, Any] = {"success": True}
+
+    try:
+        if fts:
+            if format != OutputFormat.json:
+                console.print("Rebuilding FTS5 index...")
+            count = db.rebuild_fts_index(show_progress=(format != OutputFormat.json))
+            result["fts_indexed"] = count
+            if format != OutputFormat.json:
+                console.print(f"[green]Indexed {count} highlights[/green]")
+
+        if embeddings:
+            if format != OutputFormat.json:
+                console.print("Generating embeddings...")
+            count = _generate_embeddings(db, force=force, show_progress=(format != OutputFormat.json))
+            result["embeddings_generated"] = count
+            if format != OutputFormat.json:
+                console.print(f"[green]Generated {count} embeddings[/green]")
+
+        if format == OutputFormat.json:
+            output_json(result)
+
+    finally:
+        db.close()
+
+
+def _generate_embeddings(db: "Database", force: bool = False, show_progress: bool = True) -> int:
+    """Generate embeddings for highlights that need them."""
+    from .embeddings import EmbeddingService
+    from .vector_store import VectorStore
+
+    data_dir = get_db_path().parent
+    vector_store = VectorStore(data_dir)
+    embedder = EmbeddingService()
+
+    if show_progress:
+        console.print(f"Using device: {embedder.device_name}")
+
+    # Get highlights needing embeddings
+    if force:
+        # Get all highlights
+        rows = db.conn.execute(
+            "SELECT id, text || ' ' || COALESCE(note, '') as full_text FROM highlights WHERE deleted = 0"
+        ).fetchall()
+        pending = [(row["id"], row["full_text"]) for row in rows]
+    else:
+        pending = db.get_highlights_needing_embedding(embedder.MODEL_NAME)
+
+    if not pending:
+        if show_progress:
+            console.print("[dim]All highlights already have embeddings[/dim]")
+        return 0
+
+    ids, texts = zip(*pending)
+
+    # Generate embeddings
+    vectors = embedder.embed_texts(list(texts), show_progress=show_progress)
+
+    # Rebuild vector store
+    vector_store.rebuild(
+        ids=list(ids),
+        vectors=vectors,
+        model_name=embedder.MODEL_NAME,
+        quantize=True,
+        show_progress=show_progress,
+    )
+
+    # Record in database
+    db.record_embeddings_batch(list(ids), embedder.MODEL_NAME)
+
+    if show_progress:
+        console.print(f"[dim]Storage: {vector_store.storage_size_mb():.1f} MB[/dim]")
+
+    return len(ids)
 
 
 @app.command()
