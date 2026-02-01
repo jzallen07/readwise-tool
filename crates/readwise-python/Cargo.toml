@@ -6,7 +6,7 @@ license.workspace = true
 description = "Python bindings for readwise-core"
 
 [lib]
-name = "readwise_core"
+name = "readwise_rust"
 crate-type = ["cdylib"]
 
 [dependencies]

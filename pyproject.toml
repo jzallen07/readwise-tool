@@ -24,7 +24,6 @@ dev = [
 ]
 
 [project.scripts]
-readwise = "readwise_tool.cli:app"
 readwise-py = "readwise_tool.cli:app"
 
 [build-system]

@@ -23,6 +23,12 @@ class AccelBackend(Enum):
 
 def detect_best_backend() -> AccelBackend:
     """Detect the best available acceleration backend."""
+    import os
+
+    # Allow forcing CPU mode via environment variable
+    if os.environ.get("READWISE_FORCE_CPU", "").lower() in ("1", "true", "yes"):
+        return AccelBackend.CPU
+
     if platform.system() == "Darwin" and platform.machine() == "arm64":
         # Apple Silicon detected
         try:
@@ -61,7 +67,7 @@ class EmbeddingService:
 
     MODEL_NAME = "nomic-ai/nomic-embed-text-v1.5"
     DIMENSIONS = 768
-    BATCH_SIZE = 32
+    BATCH_SIZE = 8  # Small batch to avoid MPS OOM
 
     def __init__(
         self,
